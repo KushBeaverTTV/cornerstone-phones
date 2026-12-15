@@ -3,6 +3,7 @@
     cornerstone-bridge <brand> <arguments the brand takes>
     cornerstone-bridge <brand> --help
     cornerstone-bridge --help
+    cornerstone-bridge doctor
 
 The shell starts one of these per connected headset (DeviceFollower.qml) and
 talks to it through its stdin and stdout, as BRIDGE.md describes. With
@@ -23,6 +24,9 @@ from .codec import hexstr
 from .headset import CLEAN, SETUP, TRANSIENT, SetupError
 
 BRANDS_PACKAGE = "brands"
+
+# The Python modules every bridge needs, and the Arch package each comes from.
+DEPENDENCIES = (("dbus", "python-dbus"), ("gi.repository.GLib", "python-gobject"))
 
 
 def write_line(line):
@@ -234,15 +238,40 @@ class Host:
 
 def usage(cls=None):
     if cls is None:
-        return ("usage: cornerstone-bridge <brand> <arguments>\nbrands: "
+        return ("usage: cornerstone-bridge <brand> <arguments>\n"
+                "       cornerstone-bridge doctor\nbrands: "
                 + " ".join(brand_names()))
     return "usage: cornerstone-bridge %s %s" % (cls.brand, cls.usage)
+
+
+def missing_dependencies():
+    """The (module, Arch package) pairs in DEPENDENCIES that do not import."""
+    missing = []
+    for module, package in DEPENDENCIES:
+        try:
+            importlib.import_module(module)
+        except ImportError:
+            missing.append((module, package))
+    return missing
+
+
+def doctor():
+    """One line per requirement, ok or missing. SETUP when anything is missing."""
+    missing = missing_dependencies()
+    for module, package in DEPENDENCIES:
+        if (module, package) in missing:
+            sys.stdout.write("missing  %s (Arch package: %s)\n" % (module, package))
+        else:
+            sys.stdout.write("ok       %s\n" % module)
+    return SETUP if missing else CLEAN
 
 
 def main(argv):
     if not argv or argv[0] in ("-h", "--help"):
         sys.stdout.write(usage() + "\n")
         return CLEAN if argv else SETUP
+    if argv[0] == "doctor":
+        return doctor()
     name, args = argv[0], argv[1:]
     cls = load_brand(name)
     if cls is None:
@@ -251,19 +280,17 @@ def main(argv):
     if args in (["-h"], ["--help"]):
         sys.stdout.write(usage(cls) + "\n")
         return CLEAN
+    missing = missing_dependencies()
+    if missing:
+        write_line({"modes": False, "error": "missing python dependency: %s. Run cornerstone-bridge doctor."
+                    % ", ".join("%s (Arch package %s)" % pair for pair in missing)})
+        return SETUP
     try:
         options = cls.parse(list(args))
     except SetupError as error:
         write_line({"modes": False, "error": str(error)})
         return SETUP
     arm_parent_death()
-    try:
-        import dbus  # noqa: F401
-        from gi.repository import GLib  # noqa: F401
-    except ImportError as error:
-        write_line({"modes": False, "error": "missing python dependency %s"
-                    % (getattr(error, "name", None) or error)})
-        return SETUP
     trace = os.environ.get("CORNERSTONE_TRACE") == "1"
     try:
         return Host(cls, options, trace).run()
